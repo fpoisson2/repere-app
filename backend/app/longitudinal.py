@@ -203,23 +203,34 @@ def update_checkin(check_in_id:str,data:CheckInIn,u:User=Depends(current_user),d
 @router.post("/health-connect/aggregates")
 def import_health(rows:list[HealthAggregateIn],u:User=Depends(wear_user),db:Session=Depends(get_db)):
     imported=0
+    aggs:dict[tuple,HealthDailyAggregate]={}
+    quals:dict[tuple,HealthDataQuality]={}
     for x in rows:
-        row=db.scalar(select(HealthDailyAggregate).where(HealthDailyAggregate.user_id==u.id,
-          HealthDailyAggregate.local_date==x.local_date,HealthDailyAggregate.record_type==x.record_type,
-          HealthDailyAggregate.origin_package==x.origin_package))
+        akey=(x.local_date,x.record_type,x.origin_package)
+        row=aggs.get(akey)
+        if row is None:
+            row=db.scalar(select(HealthDailyAggregate).where(HealthDailyAggregate.user_id==u.id,
+              HealthDailyAggregate.local_date==x.local_date,HealthDailyAggregate.record_type==x.record_type,
+              HealthDailyAggregate.origin_package==x.origin_package))
+            if row is None:
+                row=HealthDailyAggregate(user_id=u.id,local_date=x.local_date,record_type=x.record_type,
+                  origin_package=x.origin_package);db.add(row);imported+=1
+            aggs[akey]=row
         payload=x.model_dump(exclude={"coverage_ratio","sample_count","expected_window_minutes","observed_minutes","quality_flags"})
         payload["window_start_utc"]=utc_naive(x.window_start_utc);payload["window_end_utc"]=utc_naive(x.window_end_utc)
-        if row:
-            for k,v in payload.items():setattr(row,k,v)
-        else: db.add(HealthDailyAggregate(user_id=u.id,**payload)); imported+=1
-        quality=db.scalar(select(HealthDataQuality).where(HealthDataQuality.user_id==u.id,
-          HealthDataQuality.local_date==x.local_date,HealthDataQuality.record_type==x.record_type))
+        for k,v in payload.items():setattr(row,k,v)
+        qkey=(x.local_date,x.record_type)
+        quality=quals.get(qkey)
+        if quality is None:
+            quality=db.scalar(select(HealthDataQuality).where(HealthDataQuality.user_id==u.id,
+              HealthDataQuality.local_date==x.local_date,HealthDataQuality.record_type==x.record_type))
+            if quality is None:
+                quality=HealthDataQuality(user_id=u.id,local_date=x.local_date,record_type=x.record_type);db.add(quality)
+            quals[qkey]=quality
         qp={"coverage_ratio":x.coverage_ratio,"sample_count":x.sample_count,
           "expected_window_minutes":x.expected_window_minutes,"observed_minutes":x.observed_minutes,
           "quality_flags":x.quality_flags}
-        if quality:
-            for k,v in qp.items():setattr(quality,k,v)
-        else:db.add(HealthDataQuality(user_id=u.id,local_date=x.local_date,record_type=x.record_type,**qp))
+        for k,v in qp.items():setattr(quality,k,v)
     db.commit();return {"imported":imported,"received":len(rows)}
 
 @router.get("/health-connect/permissions")

@@ -1,6 +1,6 @@
 from datetime import datetime
 from app.db import SessionLocal
-from app.models import DerivedDailyFeature, EmaCheckIn, InterventionDecision
+from app.models import DerivedDailyFeature, EmaCheckIn, HealthDailyAggregate, HealthDataQuality, InterventionDecision
 
 CHECKIN={
  "observed_at":"2026-08-25T17:00:00Z","local_date":"2026-08-25","timezone_id":"America/Toronto",
@@ -95,3 +95,24 @@ def test_personal_analytics_uses_association_language(client):
     data=client.get("/api/analytics/personal").json()
     assert "ne démontrent pas une cause" in data["disclaimer"]
     assert data["model_readiness"]["regularized_model"] is False
+
+def test_health_aggregates_two_packages_same_day_are_imported_once(client):
+    pairing=client.post("/api/wear/pairing-code").json()
+    paired=client.post("/api/wear/pair",json={"code":pairing["code"],"device_name":"Pixel Watch"}).json()
+    headers={"Authorization":f"Bearer {paired['token']}"}
+    def sleep_row(package,minutes):
+        return {"local_date":"2026-08-25","record_type":"sleep","value":420.0,"unit":"minutes",
+          "window_start_utc":"2026-08-24T22:00:00Z","window_end_utc":"2026-08-25T06:00:00Z",
+          "origin_package":package,"aggregation_method":"total","coverage_ratio":0.9,"sample_count":12,
+          "expected_window_minutes":480,"observed_minutes":minutes,"quality_flags":["partial"]}
+    batch=[sleep_row("health_connect",470),sleep_row("com.sec.android.app.shealth",465)]
+    first=client.post("/api/health-connect/aggregates",headers=headers,json=batch)
+    assert first.status_code==200 and first.json()=={"imported":2,"received":2}
+    with SessionLocal() as db:
+        assert db.query(HealthDailyAggregate).count()==2
+        assert db.query(HealthDataQuality).count()==1
+    again=client.post("/api/health-connect/aggregates",headers=headers,json=batch)
+    assert again.status_code==200 and again.json()=={"imported":0,"received":2}
+    with SessionLocal() as db:
+        assert db.query(HealthDailyAggregate).count()==2
+        assert db.query(HealthDataQuality).count()==1
